@@ -1,0 +1,12 @@
+# secrets
+backend/.env
+# data
+backend/storage/
+# python
+backend/.venv/
+__pycache__/
+# node
+frontend/node_modules/
+frontend/dist/
+.playwright-cli/
+backend/.cache/
