@@ -24,6 +24,7 @@ import json
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
+from types import SimpleNamespace
 from typing import Literal, TypedDict
 
 from langgraph.config import get_stream_writer
@@ -31,7 +32,6 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
 from .. import llm
-from ..chunking import split_sentences
 from ..config import settings
 from ..db import get_conn
 from . import control, store
@@ -87,54 +87,8 @@ def _add_usage(usage: dict | None, u) -> dict:
     return out
 
 
-def _to_param(block) -> dict:
-    """A response content block as a request param, unchanged in substance, so
-    the next turn replays exactly what the model produced (thinking blocks keep
-    their signature)."""
-    t = block.type
-    if t == "thinking":
-        return {"type": "thinking", "thinking": block.thinking, "signature": block.signature}
-    if t == "redacted_thinking":
-        return {"type": "redacted_thinking", "data": block.data}
-    if t == "text":
-        return {"type": "text", "text": block.text}
-    if t == "tool_use":
-        return {"type": "tool_use", "id": block.id, "name": block.name, "input": block.input}
-    return block.model_dump(mode="json", exclude_none=True)
-
-
-def _stream_final(run_id: str, **params):
-    """Stream a request (long outputs, no HTTP timeouts) and return the final
-    message, checking for cancellation as events arrive. With eager input
-    streaming, the SDK raises ValueError for tool input JSON it cannot parse;
-    that one case is retried once. API errors propagate."""
-    for attempt in range(2):
-        try:
-            with llm.client().beta.messages.stream(
-                model=settings.claude_model,
-                betas=[llm.FALLBACK_BETA],
-                fallbacks="default",
-                **params,
-            ) as stream:
-                for _ in stream:
-                    control.check(run_id)
-                return stream.get_final_message()
-        except ValueError:
-            if attempt:
-                raise
-            log.warning("unparseable tool input from the model, retrying the turn")
-
-
-def _parse(model_cls, system: str, content: str, effort: str, max_tokens: int = 16000):
-    resp = llm.client().messages.parse(
-        model=settings.claude_model,
-        max_tokens=max_tokens,
-        output_config={"effort": effort},
-        system=system,
-        messages=[{"role": "user", "content": content}],
-        output_format=model_cls,
-    )
-    return resp
+def _parse(model_cls, system: str, content: str, effort: str, max_tokens: int = 16000, fast: bool = False):
+    return llm.parse(model_cls, system, content, effort=effort, max_tokens=max_tokens, fast=fast)
 
 
 def _ready_documents(document_ids: list[str] | None) -> list[dict]:
@@ -295,32 +249,30 @@ def research(state: ResearchState) -> dict:
         store.update_run(run_id, stage="researching")
 
     system = RESEARCH_SYSTEM + (DOCS_ADDENDUM if state.get("use_documents") else "")
-    final = _stream_final(
-        run_id,
+    final = llm.agent_turn(
+        system,
+        state["messages"],
+        tool_definitions(bool(state.get("use_documents"))),
         max_tokens=32000,
-        system=system,
-        tools=tool_definitions(bool(state.get("use_documents"))),
-        messages=state["messages"],
-        thinking={"type": "adaptive", "display": "summarized"},
-        output_config={"effort": settings.research_effort},
-        cache_control={"type": "ephemeral"},  # the conversation grows each turn; reuse the prefix
+        effort=settings.research_effort,
+        check=lambda: control.check(run_id),
     )
     usage = _add_usage(state.get("usage"), final.usage)
     turns = {"round_turns": state.get("round_turns", 0) + 1, "total_turns": state.get("total_turns", 0) + 1}
 
+    for t in final.thoughts:
+        _emit("thought", kind="thinking", text=t)
     for b in final.content:
-        if b.type == "thinking" and b.thinking.strip():
-            _emit("thought", kind="thinking", text=b.thinking.strip())
-        elif b.type == "text" and b.text.strip():
-            _emit("thought", kind="text", text=b.text.strip())
+        if b["type"] == "text" and b["text"].strip():
+            _emit("thought", kind="text", text=b["text"].strip())
 
     if final.stop_reason == "refusal":
         # Never run tools from a refused turn. End research with what we have.
         _emit("notice", level="warning", message="The model declined to continue researching; writing up what was found.")
         return {**turns, "usage": usage, "research_done": True, "blocked": True, "last_stop": "refusal"}
 
-    messages = [*state["messages"], {"role": "assistant", "content": [_to_param(b) for b in final.content]}]
-    has_tools = any(b.type == "tool_use" for b in final.content)
+    messages = [*state["messages"], {"role": "assistant", "content": final.content}]
+    has_tools = any(b["type"] == "tool_use" for b in final.content)
     return {**turns, "usage": usage, "messages": messages, "research_done": not has_tools, "last_stop": final.stop_reason}
 
 
@@ -471,7 +423,7 @@ def evaluate(state: ResearchState) -> dict:
     usage = state.get("usage")
     result: Evaluation | None = None
     try:
-        resp = _parse(Evaluation, EVAL_SYSTEM, content, effort="low", max_tokens=32000)
+        resp = _parse(Evaluation, EVAL_SYSTEM, content, effort="low", max_tokens=32000, fast=True)
         usage = _add_usage(usage, resp.usage)
         result = resp.parsed_output
     except Exception as e:
@@ -559,20 +511,13 @@ def _report_sources(state: ResearchState) -> list[dict]:
     return kept[: DEPTHS[state["depth"]]["report_sources"]]
 
 
-def _search_result_block(s: dict) -> dict:
+def _citable(s: dict) -> llm.CitableSource:
     text = (s.get("content") or s.get("snippet") or "")[:8000]
-    sentences = split_sentences(text.replace("\n", " ")) or [text]
     label = f"[{s['id']}] {s['title']}" + (f" ({s['domain']})" if s.get("domain") else "")
     if s.get("published"):
         label += f", {s['published']}"
     source = s.get("url") or f"doc:{s.get('document_id')}#page={s.get('page')}"
-    return {
-        "type": "search_result",
-        "source": source,
-        "title": label[:500],
-        "content": [{"type": "text", "text": t} for t in sentences],
-        "citations": {"enabled": True},
-    }
+    return llm.CitableSource(title=label[:500], text=text, source=source)
 
 
 def _markdown_export(title: str, blocks: list[dict], sources: list[dict]) -> str:
@@ -619,39 +564,31 @@ def write(state: ResearchState) -> dict:
             + ("" if chosen else " No usable sources were found: say so, and explain what was searched."),
         ]
     )
-    content = [*(_search_result_block(s) for s in chosen), {"type": "text", "text": instructions}]
-
     blocks: list[dict] = []
-    text_index: dict[int, int] = {}
-    with llm.client().beta.messages.stream(
-        model=settings.claude_model,
+    stop: dict = {}
+    for ev in llm.stream_cited(
+        WRITE_SYSTEM,
+        [_citable(s) for s in chosen],
+        instructions,
         max_tokens=64000,
-        system=WRITE_SYSTEM,
-        messages=[{"role": "user", "content": content}],
-        output_config={"effort": settings.research_effort},
-        betas=[llm.FALLBACK_BETA],
-        fallbacks="default",
-    ) as stream:
-        for event in stream:
-            control.check(run_id)
-            if event.type == "content_block_start" and event.content_block.type == "text":
-                text_index[event.index] = len(blocks)
-                blocks.append({"text": "", "citations": []})
-                _emit("report_block", persist=False, index=text_index[event.index])
-            elif event.type == "content_block_delta" and event.index in text_index:
-                i = text_index[event.index]
-                if event.delta.type == "text_delta":
-                    blocks[i]["text"] += event.delta.text
-                    _emit("report_text", persist=False, index=i, text=event.delta.text)
-                elif event.delta.type == "citations_delta" and event.delta.citation.type == "search_result_location":
-                    cit = event.delta.citation
-                    c = {"source_index": cit.search_result_index, "cited_text": cit.cited_text, "title": cit.title}
-                    blocks[i]["citations"].append(c)
-                    _emit("report_citation", persist=False, index=i, citation=c)
-        final = stream.get_final_message()
-    usage = _add_usage(state.get("usage"), final.usage)
+        effort=settings.research_effort,
+        aliases={s["id"]: i for i, s in enumerate(chosen)},  # the model may cite "[S3]" from the notes
+        check=lambda: control.check(run_id),
+    ):
+        if ev["type"] == "block":
+            blocks.append({"text": "", "citations": []})
+            _emit("report_block", persist=False, index=ev["index"])
+        elif ev["type"] == "text":
+            blocks[ev["index"]]["text"] += ev["text"]
+            _emit("report_text", persist=False, index=ev["index"], text=ev["text"])
+        elif ev["type"] == "citation":
+            blocks[ev["index"]]["citations"].append(ev["citation"])
+            _emit("report_citation", persist=False, index=ev["index"], citation=ev["citation"])
+        elif ev["type"] == "stop":
+            stop = ev
+    usage = _add_usage(state.get("usage"), SimpleNamespace(**stop.get("usage", {})))
 
-    if final.stop_reason == "refusal" and not any(b["text"].strip() for b in blocks):
+    if stop.get("stop_reason") == "refusal" and not any(b["text"].strip() for b in blocks):
         blocks = [{"text": "The model declined to write this report.", "citations": []}]
 
     full = "".join(b["text"] for b in blocks).strip()

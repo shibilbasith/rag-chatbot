@@ -9,7 +9,7 @@ import threading
 import numpy as np
 from fastembed import TextEmbedding
 
-from .config import BACKEND_DIR, settings
+from .config import settings
 
 _model: TextEmbedding | None = None
 _lock = threading.Lock()
@@ -23,13 +23,14 @@ def get_model() -> TextEmbedding:
                 # First call downloads the model (~65 MB) into backend/.cache/fastembed.
                 _model = TextEmbedding(
                     model_name=settings.embedding_model,
-                    cache_dir=str(BACKEND_DIR / ".cache" / "fastembed"),
+                    cache_dir=str(settings.embedding_cache_dir),
+                    threads=settings.embedding_threads,
                 )
     return _model
 
 
-def embed_passages(texts: list[str], batch_size: int = 32) -> list[np.ndarray]:
-    return list(get_model().embed(texts, batch_size=batch_size))
+def embed_passages(texts: list[str], batch_size: int | None = None) -> list[np.ndarray]:
+    return list(get_model().embed(texts, batch_size=batch_size or settings.embedding_batch_size))
 
 
 def embed_query(text: str) -> np.ndarray:

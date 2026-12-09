@@ -1,0 +1,10 @@
+.git
+**/.env
+backend/.venv
+backend/.cache
+backend/storage
+**/__pycache__
+frontend/node_modules
+frontend/dist
+samples
+.playwright-cli

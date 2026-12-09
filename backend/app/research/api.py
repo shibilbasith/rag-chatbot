@@ -25,7 +25,7 @@ class ResearchCreate(BaseModel):
 
 def _require_llm() -> None:
     if not llm.is_configured():
-        raise HTTPException(503, "ANTHROPIC_API_KEY is not set on the server (backend/.env).")
+        raise HTTPException(503, llm.missing_key_message())
 
 
 def _run_or_404(run_id: uuid.UUID) -> dict:

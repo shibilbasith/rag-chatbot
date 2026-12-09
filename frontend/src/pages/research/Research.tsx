@@ -110,7 +110,7 @@ export default function ResearchHome() {
           busy={create.isPending}
           disabled={!!llmMissing}
           autoFocus
-          placeholder={llmMissing ? "Set ANTHROPIC_API_KEY on the server to run research" : "What should the agent research?"}
+          placeholder={llmMissing ? "Set an LLM API key on the server to run research" : "What should the agent research?"}
           footer={
             <span className="text-xs text-muted-foreground">
               Web search: {config?.search_provider === "tavily" ? "Tavily" : "DuckDuckGo"}

@@ -11,9 +11,9 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-import anthropic
 from langgraph.checkpoint.postgres import PostgresSaver
 
+from .. import llm
 from ..config import settings
 from ..db import pool
 from . import control, store
@@ -141,14 +141,8 @@ def delete_checkpoints(run_id: str) -> None:
 
 
 def _error_message(e: Exception) -> str:
-    if isinstance(e, anthropic.AuthenticationError):
-        return "The Anthropic API key was rejected."
-    if isinstance(e, anthropic.RateLimitError):
-        return "Rate limited by the Claude API. Resume the run in a moment."
-    if isinstance(e, anthropic.APIStatusError):
-        return f"Claude API error ({e.status_code}). Resume the run to retry from the last completed step."
-    if isinstance(e, anthropic.APIConnectionError):
-        return "Could not reach the Claude API. Resume the run to retry."
+    if msg := llm.friendly_error(e):
+        return f"{msg} Resume the run to retry from the last completed step."
     return f"Research failed: {type(e).__name__}. Resume the run to retry from the last completed step."
 
 

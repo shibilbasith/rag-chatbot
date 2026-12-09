@@ -73,6 +73,7 @@ export interface ChatDetail extends Chat {
 export interface Health {
   ok: boolean;
   llm_configured: boolean;
+  provider: "anthropic" | "gemini" | "openrouter";
   model: string;
 }
 

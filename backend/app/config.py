@@ -9,11 +9,19 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=BACKEND_DIR / ".env", extra="ignore")
 
     database_url: str = "postgresql://docchat:docchat@localhost:5433/docchat"
-    storage_dir: Path = BACKEND_DIR / "storage"
+    storage_dir: Path = BACKEND_DIR / "storage"  # legacy: PDFs now live in Postgres (document_files)
+    frontend_dist: Path = BACKEND_DIR.parent / "frontend" / "dist"  # served at / when it exists
+    db_pool_max: int = 10
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
-    # LLM
+    # LLM. Provider: "anthropic", "gemini" or "openrouter"; empty = the first one
+    # with an API key set (in that order). Keys may be comma-separated lists.
+    llm_provider: str = ""
+    llm_model: str = ""  # empty = the provider's default (claude_model for anthropic)
+    llm_fast_model: str = ""  # cheaper model for small jobs; empty = provider default
     anthropic_api_key: str = ""  # from backend/.env or the environment
+    gemini_api_key: str = ""  # free key: https://aistudio.google.com/apikey
+    openrouter_api_key: str = ""  # free key: https://openrouter.ai/keys
     claude_model: str = "claude-opus-5-5"
     claude_effort: str = "low"  # chat answers grounded in sources don't need deep reasoning
 
@@ -21,6 +29,9 @@ class Settings(BaseSettings):
     # vector size, so the chunks table must be rebuilt (re-upload documents).
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     embedding_dim: int = 384
+    embedding_cache_dir: Path = BACKEND_DIR / ".cache" / "fastembed"
+    embedding_threads: int | None = None  # ONNX Runtime threads; None = all cores
+    embedding_batch_size: int = 32  # lower it to save memory on small hosts
 
     # Chunking
     chunk_size: int = 1000  # characters (~250 tokens)

@@ -1,0 +1,20 @@
+# Render Blueprint: in Render, New > Blueprint, pick this repo, then fill in the secrets.
+# Free instance: 512 MB RAM, sleeps after 15 min idle (first visit after that takes ~1 min).
+services:
+  - type: web
+    name: docchat
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false   # Neon connection string (direct host, not the -pooler one)
+      # Set at least one LLM key; leave the others empty.
+      - key: GEMINI_API_KEY
+        sync: false   # free: https://aistudio.google.com/apikey
+      - key: OPENROUTER_API_KEY
+        sync: false   # free models: https://openrouter.ai/keys
+      - key: ANTHROPIC_API_KEY
+        sync: false   # paid

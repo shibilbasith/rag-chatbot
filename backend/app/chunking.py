@@ -21,10 +21,10 @@ class Chunk:
     text: str
 
 
-def extract_pages(pdf_path: str) -> list[str]:
+def extract_pages(pdf: bytes) -> list[str]:
     """Return the cleaned text of each page, paragraphs separated by blank lines."""
     pages: list[str] = []
-    with fitz.open(pdf_path) as doc:
+    with fitz.open(stream=pdf, filetype="pdf") as doc:
         for page in doc:
             paragraphs = []
             # "blocks" groups lines into layout paragraphs: (x0, y0, x1, y1, text, block_no, block_type)

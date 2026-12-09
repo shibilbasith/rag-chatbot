@@ -116,7 +116,7 @@ export function ProgressStepper({ view }: { view: RunView }) {
         </span>
         {view.stats && (
           <span className="ml-auto">
-            {fmtDuration(view.stats.elapsed_s)} · {view.stats.llm_calls} Claude calls ·{" "}
+            {fmtDuration(view.stats.elapsed_s)} · {view.stats.llm_calls} LLM calls ·{" "}
             {Math.round((view.stats.input_tokens + view.stats.output_tokens) / 1000)}k tokens
           </span>
         )}

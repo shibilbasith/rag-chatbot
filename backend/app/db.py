@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS documents (
 );
 
 -- One row per chunk. `embedding` drives semantic search, `tsv` drives keyword search.
+-- The uploaded PDF itself, kept in the database so it survives hosts with ephemeral disks.
+CREATE TABLE IF NOT EXISTS document_files (
+    document_id  UUID PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    data         BYTEA NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS chunks (
     id           BIGSERIAL PRIMARY KEY,
     document_id  UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -119,7 +125,7 @@ def _configure(conn):
 pool = ConnectionPool(
     settings.database_url,
     min_size=1,
-    max_size=10,
+    max_size=settings.db_pool_max,
     open=False,
     configure=_configure,
     kwargs={"row_factory": dict_row, "autocommit": True},
@@ -140,3 +146,13 @@ def init_db() -> None:
 def get_conn():
     with pool.connection() as conn:
         yield conn
+
+
+def load_pdf(doc_id) -> bytes | None:
+    """The PDF's bytes: from Postgres, or from the legacy storage folder for older uploads."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT data FROM document_files WHERE document_id=%s", [doc_id]).fetchone()
+    if row:
+        return bytes(row["data"])
+    path = settings.storage_dir / f"{doc_id}.pdf"
+    return path.read_bytes() if path.exists() else None

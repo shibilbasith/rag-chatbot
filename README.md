@@ -11,7 +11,7 @@ highlighted.
 | PDF parsing | PyMuPDF |
 | Embeddings | `BAAI/bge-small-en-v1.5` (384-dim), run locally on the CPU by fastembed (ONNX), free with no API key |
 | Vector store | Postgres 16 + pgvector (HNSW index) + Postgres full-text search |
-| LLM | Claude Opus 5.5 (`claude-opus-5-5`) via the Anthropic Python SDK |
+| LLM | Claude (Anthropic SDK, native citations), or free: Google Gemini / OpenRouter (OpenAI-compatible API, `[n]` citations parsed into the same format) |
 
 ---
 
@@ -24,7 +24,7 @@ docker compose up -d                      # listens on localhost:5433
 # 2. Backend
 cd backend
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env                      # then set ANTHROPIC_API_KEY=...
+cp .env.example .env                      # then set GEMINI_API_KEY, OPENROUTER_API_KEY or ANTHROPIC_API_KEY
 .venv/bin/uvicorn app.main:app --port 8010 --reload
 
 # 3. Frontend (new terminal)
@@ -186,12 +186,45 @@ SSE events: `user_message`, `status`, `sources`, `block`, `text`, `citation`, `d
 
 | Variable | Default | Notes |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | (none) | Required for answers. Upload and search work without it. |
-| `CLAUDE_MODEL` | `claude-opus-5-5` | |
+| `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` / `OPENROUTER_API_KEY` | (none) | At least one is needed for answers (upload and search work without). Comma-separate several keys to rotate on rate limits. |
+| `LLM_PROVIDER` | first key found | `anthropic`, `gemini` or `openrouter` |
+| `LLM_MODEL` | `claude-opus-5-5` / `gemini-flash-latest` / `openrouter/free` | Main model (answers, research, reports) |
+| `LLM_FAST_MODEL` | `LLM_MODEL` / `gemini-flash-lite-latest` / `openrouter/free` | Cheaper model for query rewriting, document summaries and source scoring |
+| `CLAUDE_MODEL` | `claude-opus-5-5` | Same as `LLM_MODEL`, Anthropic only (kept for compatibility) |
 | `CLAUDE_EFFORT` | `low` | `low`/`medium`/`high`: deeper reasoning costs more tokens and time |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `BAAI/bge-small-en-v1.5` / `384` | Changing these requires dropping the `chunks` table and re-uploading |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `1000` / `150` | Characters |
-| `RETRIEVAL_TOP_K` | `8` | Chunks sent to Claude |
+| `RETRIEVAL_TOP_K` | `8` | Chunks sent to the model |
+| `MAX_UPLOAD_MB` | `50` | |
+| `EMBEDDING_THREADS` / `EMBEDDING_BATCH_SIZE` / `DB_POOL_MAX` / `RESEARCH_MAX_CONCURRENT` | all cores / `32` / `10` / `2` | Lower them on small hosts (the Docker image does) |
+
+**Providers.** Claude gets the retrieved passages as `search_result` blocks and returns
+citations natively. Gemini and OpenRouter models get numbered passages and are told to cite
+them as `[n]`; the backend parses those markers out of the stream into the same citation
+events, quoting the best-matching sentence of the cited passage. Native citations are more
+precise. Free models are slower and rate limited, and a quick research run can take ~10 minutes.
+
+## Deploy for free (Render + Neon)
+
+The `Dockerfile` builds the frontend and serves it from FastAPI, so the app is one service on
+one URL. Uploaded PDFs are stored in Postgres (`document_files`), because free hosts wipe
+their disks on restart.
+
+1. **Database:** create a free project at [neon.tech](https://neon.tech) (pgvector is
+   included). Copy the connection string, using the **direct** host, not the `-pooler` one.
+2. **LLM key:** a free key from [Google AI Studio](https://aistudio.google.com/apikey) or
+   [OpenRouter](https://openrouter.ai/keys).
+3. **Render:** push this repo to GitHub, then in [Render](https://render.com) choose
+   **New > Blueprint**, pick the repo, and fill in `DATABASE_URL` and your LLM key.
+   `render.yaml` sets up a free Docker web service with health checks on `/api/health`.
+
+Free-tier limits: 512 MB RAM (the image is tuned for it: ~400-450 MB in use), the service
+sleeps after 15 idle minutes (the first request after that takes about a minute), uploads are
+capped at 10 MB, and Neon's free database holds 0.5 GB. The site is public: anyone with the
+link can upload PDFs and spend your LLM quota.
+
+Locally, the same image runs with
+`docker build -t docchat . && docker run -p 10000:10000 -e DATABASE_URL=... -e GEMINI_API_KEY=... docchat`.
 
 ## Limitations / next steps
 - **Scanned PDFs:** image-only PDFs have no text layer and are marked *failed*. Adding OCR

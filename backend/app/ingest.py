@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 from . import llm
 from .chunking import chunk_pages, extract_pages
 from .config import settings
-from .db import get_conn
+from .db import get_conn, load_pdf
 from .embeddings import embed_passages
 
 log = logging.getLogger(__name__)
@@ -25,12 +25,14 @@ def _set(doc_id: str, **fields) -> None:
 
 
 def ingest_document(doc_id: str, filename: str) -> None:
-    pdf_path = settings.storage_dir / f"{doc_id}.pdf"
     with _ingest_lock:
         t0 = time.perf_counter()
         try:
             _set(doc_id, status="extracting")
-            pages = extract_pages(str(pdf_path))
+            pdf = load_pdf(doc_id)
+            if pdf is None:
+                raise FileNotFoundError("The uploaded file is missing; re-upload it.")
+            pages = extract_pages(pdf)
             _set(doc_id, page_count=len(pages))
 
             chunks = chunk_pages(pages, settings.chunk_size, settings.chunk_overlap)

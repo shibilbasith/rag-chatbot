@@ -4,16 +4,15 @@ import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 
-import anthropic
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from . import llm
 from .config import settings
-from .db import get_conn, init_db, pool
+from .db import get_conn, init_db, load_pdf, pool
 from .embeddings import get_model
 from .ingest import ingest_document
 from .research import runner as research_runner
@@ -60,7 +59,7 @@ DOC_COLUMNS = (
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "llm_configured": llm.is_configured(), "model": settings.claude_model}
+    return {"ok": True, "llm_configured": llm.is_configured(), "provider": llm.provider(), "model": llm.model()}
 
 
 @app.get("/api/stats")
@@ -108,12 +107,12 @@ async def upload_documents(background: BackgroundTasks, files: list[UploadFile] 
             raise HTTPException(413, f"{name} is larger than {settings.max_upload_mb} MB")
 
         doc_id = str(uuid.uuid4())
-        (settings.storage_dir / f"{doc_id}.pdf").write_bytes(data)
-        with get_conn() as conn:
+        with get_conn() as conn, conn.transaction():
             doc = conn.execute(
                 f"INSERT INTO documents (id, filename, size_bytes) VALUES (%s,%s,%s) RETURNING {DOC_COLUMNS}",
                 [doc_id, name, len(data)],
             ).fetchone()
+            conn.execute("INSERT INTO document_files (document_id, data) VALUES (%s,%s)", [doc_id, data])
         created.append(doc)
         background.add_task(ingest_document, doc_id, name)
     return created
@@ -130,10 +129,10 @@ def delete_document(doc_id: uuid.UUID):
 
 @app.get("/api/documents/{doc_id}/file")
 def document_file(doc_id: uuid.UUID):
-    path = settings.storage_dir / f"{doc_id}.pdf"
-    if not path.exists():
+    data = load_pdf(doc_id)
+    if data is None:
         raise HTTPException(404, "File not found")
-    return FileResponse(path, media_type="application/pdf")
+    return Response(data, media_type="application/pdf", headers={"Cache-Control": "private, max-age=3600"})
 
 
 # ---------------------------------------------------------------- retrieval debug
@@ -239,7 +238,7 @@ def ask(chat_id: uuid.UUID, req: AskRequest):
     """The RAG loop, streamed as Server-Sent Events:
     rewrite -> retrieve -> generate (with citations) -> persist."""
     if not llm.is_configured():
-        raise HTTPException(503, "ANTHROPIC_API_KEY is not set on the server (backend/.env).")
+        raise HTTPException(503, llm.missing_key_message())
     with get_conn() as conn:
         chat = conn.execute("SELECT id, title FROM chats WHERE id=%s", [chat_id]).fetchone()
         if not chat:
@@ -312,22 +311,32 @@ def ask(chat_id: uuid.UUID, req: AskRequest):
                     [msg_id, chat_id, content, Jsonb(blocks), Jsonb(sources)],
                 )
                 conn.execute("UPDATE chats SET updated_at=now() WHERE id=%s", [chat_id])
-            yield _sse({"type": "done", "message_id": msg_id, **stop})
-        except anthropic.AuthenticationError:
-            yield _sse({"type": "error", "message": "The Anthropic API key was rejected."})
-        except anthropic.RateLimitError:
-            yield _sse({"type": "error", "message": "Rate limited by the Claude API, please retry shortly."})
-        except anthropic.APIStatusError as e:
-            log.exception("Claude API error")
-            yield _sse({"type": "error", "message": f"Claude API error ({e.status_code})."})
-        except anthropic.APIConnectionError:
-            yield _sse({"type": "error", "message": "Could not reach the Claude API."})
-        except Exception:
+            yield _sse({**stop, "type": "done", "message_id": msg_id})
+        except Exception as e:
             log.exception("chat failed")
-            yield _sse({"type": "error", "message": "Something went wrong while answering."})
+            yield _sse({"type": "error", "message": llm.friendly_error(e) or "Something went wrong while answering."})
 
     return StreamingResponse(
         run(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# ---------------------------------------------------------------- frontend
+# In production the built React app (frontend/dist) is served by this same
+# server, so the UI and /api share one origin. In dev, Vite serves it instead.
+
+if settings.frontend_dist.is_dir():
+    _dist = settings.frontend_dist.resolve()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(404, "Not found")
+        file = (_dist / path).resolve()
+        if path and file.is_file() and file.is_relative_to(_dist):
+            # Vite fingerprints everything under assets/, so it can be cached forever.
+            cache = "public, max-age=31536000, immutable" if path.startswith("assets/") else "no-cache"
+            return FileResponse(file, headers={"Cache-Control": cache})
+        return FileResponse(_dist / "index.html", headers={"Cache-Control": "no-cache"})

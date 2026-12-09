@@ -177,8 +177,8 @@ export function AppSidebar() {
             <div className="mb-1 flex items-center gap-1.5 font-medium">
               <KeyRound className="size-3.5" /> API key missing
             </div>
-            Add <code className="font-mono">ANTHROPIC_API_KEY</code> to <code className="font-mono">backend/.env</code> and
-            restart the API to enable answers.
+            Set <code className="font-mono">GEMINI_API_KEY</code>, <code className="font-mono">OPENROUTER_API_KEY</code> or{" "}
+            <code className="font-mono">ANTHROPIC_API_KEY</code> on the server and restart the API to enable answers.
           </div>
         )}
         <input
