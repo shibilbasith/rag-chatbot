@@ -1,5 +1,7 @@
 # DocChat: a RAG chatbot for your PDFs
 
+**▶ Live demo:** [docchat-ecly.onrender.com](https://docchat-ecly.onrender.com/)
+
 Upload PDFs, ask questions, and get answers that cite the exact page they came
 from. Click a citation and the PDF opens beside the chat with the passage
 highlighted.
